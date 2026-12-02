@@ -8,6 +8,8 @@ import { runBot } from './bot.js';
 const assets = new Map([
   ['/',['index.html','text/html']],
   ['/app.js',['app.js','text/javascript']],
+  ['/word-duel.js',['word-duel.js','text/javascript']],
+  ['/rematch-invitation.js',['rematch-invitation.js','text/javascript']],
   ['/style.css',['style.css','text/css']],
   ['/tictactoe-tile.jpg',['tictactoe-tile.jpg','image/jpeg']],
   ['/naval-effects.png',['naval-effects.png','image/png']],

@@ -1,3 +1,4 @@
+import {offerStatus,rematchIntent} from './rematch.js';
 import { navalComputerMove } from './battleship-ai.js';
 import { createBattle, autoFleet, autoBombs, act, playerView } from './battleship.js';
 import { roomId } from './play.js';
@@ -59,13 +60,16 @@ export async function battleshipAPI(request, env, user, input, id, action) {
   if (action && !post) fail(405,'Используйте POST');
   if (action === 'rematch') {
     if (!state.result || row.black === null) fail(403,'Сначала закончите партию');
+    if (row.training || await rematchIntent(db,row,user,input.intent ?? 'offer')) {
     const nextId = roomId(), next = freshState(row.training);
     await db.batch([
-      db.prepare("INSERT OR IGNORE INTO rooms(id,game,white,black,training,clock,rules,turn,previous,updated_at) VALUES (?,'battleship',?,?,?,'none','huff',?,?,?)").bind(nextId,row.white,row.black,row.training,next.turn,id,Date.now()),
+      db.prepare("INSERT OR IGNORE INTO rooms(id,game,white,black,training,clock,rules,turn,previous,updated_at) SELECT ?,'battleship',?,?,?,'none','huff',?,?,? WHERE EXISTS(SELECT 1 FROM rooms WHERE id=? AND (? IS NOT NULL OR offer=?))").bind(nextId,row.white,row.black,row.training,next.turn,id,Date.now(),id,row.training,row.offer),
       db.prepare('INSERT OR IGNORE INTO battleship_states(room_id,version,state) SELECT id,?,? FROM rooms WHERE id=?').bind(next.version,JSON.stringify(next),nextId)
     ]);
     const rematch = await db.prepare('SELECT id FROM rooms WHERE previous=?').bind(id).first();
-    return Response.json({rematch:rematch.id});
+    if (rematch) return Response.json({rematch:rematch.id});
+    }
+    return battleshipAPI(request,env,user,{},id);
   }
   if (post && ['move','computer','close','handoff','suspend'].includes(action)) {
     if (input.version !== stored.version) fail(409,'Позиция изменилась. Обновите поле');
@@ -106,5 +110,6 @@ export async function battleshipAPI(request, env, user, input, id, action) {
   const opponentId = ownerSide === 'w' ? row.black : row.white;
   const opponent = !row.training && opponentId ? await db.prepare('SELECT name FROM players WHERE id=?').bind(opponentId).first() : null;
   const score = !row.training && row.black !== null ? await db.prepare("SELECT count(CASE WHEN result=CASE WHEN white=?1 THEN 'w' ELSE 'b' END THEN 1 END) AS wins, count(CASE WHEN result=CASE WHEN white=?1 THEN 'b' ELSE 'w' END THEN 1 END) AS losses FROM rooms WHERE game='battleship' AND training IS NULL AND result IN ('w','b') AND ((white=?1 AND black=?2) OR (white=?2 AND black=?1))").bind(user,opponentId).first() : null;
-  return Response.json({...view,id,game:'battleship',side:currentSide,training:row.training,ready:row.black !== null,opponent:opponent?.name,score,invite:'https://t.me/'+env.BOT_USERNAME+'?startapp='+id},{headers:{'Cache-Control':'no-store'}});
+  const rematch = state.result && !row.training ? await db.prepare('SELECT id FROM rooms WHERE previous=?').bind(id).first() : null;
+  return Response.json({...view,offer:offerStatus(row,user),rematch:rematch?.id??null,id,game:'battleship',side:currentSide,training:row.training,ready:row.black !== null,opponent:opponent?.name,score,invite:'https://t.me/'+env.BOT_USERNAME+'?startapp='+id},{headers:{'Cache-Control':'no-store'}});
 }

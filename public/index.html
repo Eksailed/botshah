@@ -23,10 +23,12 @@
       <span>Большие крестики-нолики</span>
     </button>
     <button class='club-tile' data-game='battleship'><span class='battleship-art' aria-hidden='true'></span><span>Морской бой</span></button>
+    <button class="club-tile" data-game="word-duel"><span class="word-duel-art" aria-hidden="true"></span><span>Буквенная дуэль</span></button>
     <button id="resume" hidden>Продолжить партию</button>
     <button class="club-tile draughts-tile" data-game="draughts"><canvas data-club-art="draughts" width="250" height="120" aria-hidden="true"></canvas><span>Русские шашки</span></button>
     <button class="club-tile chess-tile" data-game="chess"><canvas data-club-art="chess" width="250" height="120" aria-hidden="true"></canvas><span>Шахматы</span></button>
   </section>
+  <section id="word-duel" hidden></section>
   <section id='naval-game' hidden></section>
   <section id="extras" hidden>
     <div id="party-panel" hidden>
@@ -134,10 +136,11 @@
       <button id="back">К выбору игры</button>
     </div>
   </section>
-  <dialog id="match-result" aria-labelledby="match-result-title" aria-describedby="match-result-reason">
+  <dialog class="game-result-card" id="match-result" aria-labelledby="match-result-title" aria-describedby="match-result-reason">
     <form method="dialog">
       <h2 id="match-result-title"></h2>
       <p id="match-result-reason" hidden></p>
+      <img class="game-result-art" id="match-result-art" alt="" hidden>
       <button id="result-rematch" type="button" hidden>Реванш</button>
       <button class="brass" value="menu">В главное меню</button>
       <button value="board" autofocus>Посмотреть доску</button>

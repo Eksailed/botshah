@@ -31,7 +31,13 @@ test('Две сессии играют до победы, повтор хода 
  await assert.rejects(call(user,{kind:'shot',cell:targets[1],version:firstVersion},id,'move'),{status:409});
  for(const cell of targets.slice(1))current=await call(user,{kind:'shot',cell,version:current.version},id,'move');
  assert.equal(current.result,winner);assert.equal(sql.prepare('SELECT result FROM rooms WHERE id=?').get(id).result,winner);
- const x=await call(11,{},id,'rematch'),y=await call(22,{},id,'rematch');assert.equal(x.rematch,y.rematch);
+ const offer=await call(11,{intent:'offer'},id,'rematch');
+ assert.equal(offer.offer,'sent');assert.equal(offer.rematch,null);
+ await assert.rejects(call(11,{intent:'accept'},id,'rematch'),{status:409});
+ const declined=await call(22,{intent:'decline'},id,'rematch');assert.equal(declined.offer,null);
+ await call(11,{intent:'offer'},id,'rematch');
+ const x=await call(22,{intent:'accept'},id,'rematch'),y=await call(11,{},id,undefined,'GET');
+ assert.ok(x.rematch);assert.equal(x.rematch,y.rematch);
  const fresh=await call(11,{},x.rematch,undefined,'GET');assert.equal(fresh.phase,'setup');assert.equal(fresh.fleet,null);
  }finally{sql.close()}
 });

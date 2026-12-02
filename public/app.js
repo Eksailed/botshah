@@ -1,7 +1,9 @@
+import {clearRematchInvitation,syncRematchInvitation} from './rematch-invitation.js';
+import {wordDuelScreen} from './word-duel.js';
 import {navalScreen} from './battleship.js';
 const tg = window.Telegram?.WebApp;
 const el = id => document.getElementById(id);
-const labels = {chess:'Шахматы',draughts:'Русские шашки',tictactoe:'Крестики-нолики',battleship:'Морской бой',connectfour:'Четыре в ряд','big-tictactoe':'Большие крестики-нолики'};
+const labels = {'word-duel':'Буквенная дуэль',chess:'Шахматы',draughts:'Русские шашки',tictactoe:'Крестики-нолики',battleship:'Морской бой',connectfour:'Четыре в ряд','big-tictactoe':'Большие крестики-нолики'};
 const isMarkGame = game => game === 'tictactoe' || game === 'connectfour' || game === 'big-tictactoe';
 const symbols = {k:'♚',q:'♛',r:'♜',b:'♝',n:'♞',p:'♟'};
 const names = {k:'король',q:'ферзь',r:'ладья',b:'слон',n:'конь',p:'пешка'};
@@ -60,11 +62,14 @@ function restoreConnection(next) {
   }
 }
 window.addEventListener('offline',() => {
-  if (state && !state.task && state.game !== 'battleship' && !state.result) lostConnection();
+  if (state && !state.task && !['battleship','word-duel'].includes(state.game) && !state.result) lostConnection();
 });
 window.addEventListener('online',() => { void refreshMatch(); });
 
 function lobby() {
+  clearRematchInvitation();
+  words.stop();
+  el('word-duel').hidden=true;
   el('naval-game').hidden=true;
   naval?.stop();
   finishDrag();
@@ -266,7 +271,10 @@ function presentMatchResult(next) {
   sheet.dataset.outcome = outcome;
   if (!isMarkGame(next.game)) woodSound(outcome,next.game);
   if (isMarkGame(next.game) && outcome !== 'draw') ceramicSound(outcome);
-  sheet.classList.toggle('tic-result',isMarkGame(next.game));
+  const art = el('match-result-art');
+  const gamesWithArt = ['chess','draughts','tictactoe','big-tictactoe'];
+  art.hidden = !gamesWithArt.includes(next.game);
+  if (!art.hidden) art.src = '/results/'+next.game+'-'+(outcome === 'win' ? 'win' : 'loss')+'.webp';
   sheet.returnValue = '';
   el('match-result-title').textContent = resultLabel(next);
   reason.textContent = reasons[next.reason] ?? '';
@@ -354,10 +362,61 @@ function navalSound(kind) {
   }
 
 }
+const countedRounds = new Set();
+
+async function countdownRound(next, surface) {
+  if (next.task || !next.ready || next.result || next.handoff || !next.id || countedRounds.has(next.id)) return;
+  if (next.game === 'battleship' ? next.phase !== 'battle' || next.lastAction : next.version !== 0) return;
+  const timed = next.clock?.started != null;
+  const duration = timed ? Math.min(3000,next.clock.started-next.clock.now) : 3000;
+  countedRounds.add(next.id);
+  if (duration <= 0) return;
+
+  const overlay = document.createElement('div');
+  overlay.className = 'word-duel-countdown match-countdown';
+  overlay.setAttribute('role','status');
+  const end = performance.now() + duration;
+  surface.inert = true;
+  document.body.append(overlay);
+  try {
+    let lastDigit;
+    while (true) {
+      const remaining = end - performance.now();
+      if (remaining <= 0) break;
+      const digit = Math.ceil(remaining / 1000);
+      if (digit !== lastDigit) {
+        const label = document.createElement('strong');
+        label.textContent = digit;
+        overlay.replaceChildren(label);
+        lastDigit = digit;
+      }
+      await new Promise(resolve=>setTimeout(resolve,remaining-(digit-1)*1000));
+    }
+  } finally {
+    overlay.remove();
+    surface.inert = false;
+  }
+}
+
 let naval;
+const words = wordDuelScreen({root:el('word-duel'),api,onMenu:lobby});
 async function show(next) {
+  if(next.game === 'word-duel'){
+    naval?.stop();
+    clearTimeout(computerTimer);
+    state=next;
+    el('lobby').hidden=el('extras').hidden=el('game').hidden=el('naval-game').hidden=true;
+    el('settings').hidden=true;
+    el('word-duel').hidden=false;
+    el('title').textContent=labels[next.game];
+    el('status').textContent='';
+    words.load(next);
+    return;
+  }
+  words.stop();
+  el('word-duel').hidden=true;
   if(next.game === 'battleship'){
-    if(!naval)naval=navalScreen({root:el('naval-game'),api,onMenu:lobby,onUpdate:value=>state=value,onSound:navalSound});
+    if(!naval)naval=navalScreen({root:el('naval-game'),api,onMenu:lobby,onUpdate:value=>state=value,onSound:navalSound,onStart:value=>countdownRound(value,el('naval-game'))});
     el('lobby').hidden=el('extras').hidden=el('game').hidden=true;
     clearTimeout(computerTimer);
     el('settings').hidden=true;
@@ -441,6 +500,8 @@ async function show(next) {
   el('status').textContent = state.huff?.length && state.turn === state.side ? 'Выберите шашку, которую хотите снять' : state.task ? state.task+(state.series ? ' · '+(state.series.index+1)+'/'+state.series.total : '') : (state.result ? result+(state.reason ? ' · '+reasons[state.reason] : '') : (local ? 'Ходят '+colorName(state.turn).toLowerCase() : 'Вы играете '+color+' · '+(state.ready ? turn : 'Ждём соперника')));
   actions();
   draw();
+  await countdownRound(next,el('game'));
+  if (state !== next) return;
   scheduleComputer();
   if (opponentJoined && !connectionLost) {
     const name = next.opponent?.name;
@@ -452,6 +513,7 @@ async function show(next) {
   }
   if (tic && !document.hidden) await animateTicTacToe(next,placed,finished);
   if (finished && state === next) presentMatchResult(next);
+  if (state === next) syncRematchInvitation(next,labels[next.game],respondToRematch);
 }
 
 function actions() {
@@ -471,7 +533,7 @@ function actions() {
   rematch.hidden = !state.result || !state.ready || Boolean(state.training || review);
   rematch.disabled = state.offer === 'sent' && !state.rematch;
   rematch.textContent = state.rematch ? 'Открыть реванш' : state.offer === 'received'
-    ? 'Принять реванш' : state.offer === 'sent' ? 'Реванш предложен' : 'Реванш';
+    ? 'Принять реванш' : state.offer === 'sent' ? 'Ждём ответа' : 'Реванш';
   const resultRematch = el('result-rematch');
   resultRematch.hidden = rematch.hidden;
   resultRematch.disabled = rematch.disabled;
@@ -484,7 +546,7 @@ function actions() {
 
 const timeWarnings = new Set();
 function drawClocks() {
-  if (!state || state.game === 'battleship' || state.task || review || state.clock?.mode === 'none' || !state.clock) {
+  if (!state || ['battleship','word-duel'].includes(state.game) || state.task || review || state.clock?.mode === 'none' || !state.clock) {
     el('self-clock').hidden = el('opponent-clock').hidden = true;
     return;
   }
@@ -803,6 +865,7 @@ for (const button of document.querySelectorAll('[data-game]')) {
   button.onclick = () => {
     if (busy) return;
     setupGame = button.dataset.game;
+    if (setupGame === 'word-duel') return perform(async()=>show(await api('',{game:setupGame})));
     el('setup-title').textContent = labels[setupGame];
     el('opponent-mode').value = 'friend';
     updateSetupClock();
@@ -1053,11 +1116,16 @@ el('opponent-history').onclick = () => perform(async () => {
 el('share-score').onclick = () => {
   if (!busy && state?.score) shareScore(state.invite.split('?')[0],labels[state.game],state.score);
 };
-el('rematch').onclick = el('result-rematch').onclick = () => perform(async () => {
-  const next = state.rematch ? state : await api('/'+state.id+'/rematch',{});
+async function respondToRematch(intent) {
+  const snapshot = state;
+  const next = snapshot.rematch ? snapshot : await api('/'+snapshot.id+'/rematch',{intent});
+  if (state !== snapshot) return;
   if (next.rematch && el('match-result').open) el('match-result').close();
   await show(next.rematch ? await api('/'+next.rematch) : next);
-});
+}
+el('rematch').onclick = el('result-rematch').onclick = () => perform(()=>
+  respondToRematch(state.offer === 'received' ? 'accept' : 'offer')
+);
 el('review').onclick = () => perform(() => showReview(0));
 el('prev-ply').onclick = () => perform(() => showReview(review.ply-1));
 el('next-ply').onclick = () => perform(() => showReview(review.ply+1));
@@ -1115,7 +1183,7 @@ if (!tg?.initData) {
 
 let refreshingMatch = false;
 async function refreshMatch() {
-  if (refreshingMatch || busy || !state || state.game === 'battleship' || state.task || (state.training && !connectionLost) || review ||
+  if (refreshingMatch || busy || !state || ['battleship','word-duel'].includes(state.game) || state.task || (state.training && !connectionLost) || review ||
       document.hidden || (state.result && state.rematch)) return;
   const snapshot = state;
   refreshingMatch = true;

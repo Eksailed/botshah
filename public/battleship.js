@@ -1,3 +1,4 @@
+import {clearRematchInvitation,syncRematchInvitation} from './rematch-invitation.js';
 import {animateNavalAttack,animateNavalPlacement,animateNavalBombs} from './naval-animation.js';
 const shipAtlas = new Image();
 shipAtlas.src='/naval-ships.png';
@@ -62,7 +63,7 @@ function battleLogLines(action, name) {
     })
   ];
 }
-export function navalScreen({root,api,onMenu,onUpdate,onSound}) {
+export function navalScreen({root,api,onMenu,onUpdate,onSound,onStart}) {
   let state, own=false, tool='shot', origin=null, direction='horizontal', edge='top';
   let bombs=[], placementTool='ships';
   let fleet=[], mine=null, timer, busy=false, active=false, generation=0, message='';
@@ -83,7 +84,7 @@ export function navalScreen({root,api,onMenu,onUpdate,onSound}) {
   function sound(kind) { try { onSound?.(kind); } catch {} }
   function schedule() {
     clearTimeout(timer);
-    if (!active || (!reconnecting && (state?.result || state?.handoff || state?.training==='local'))) return;
+    if (!active || (!reconnecting && (state?.result && (state.training || state.rematch) || state?.handoff || state?.training==='local'))) return;
     timer=setTimeout(async()=>{
       if (busy || animating || document.hidden) { schedule();return; }
       const computer=!reconnecting && state.training && state.phase==='battle' && state.turn==='b';
@@ -104,7 +105,7 @@ export function navalScreen({root,api,onMenu,onUpdate,onSound}) {
             : 'Связь восстановлена. Поле проверено.';
           pendingVersion = undefined;
         }
-        if (next.version!==snapshot.version || next.ready!==snapshot.ready || next.handoff!==snapshot.handoff) await load(next);
+        if (next.version!==snapshot.version || next.ready!==snapshot.ready || next.handoff!==snapshot.handoff || next.offer!==snapshot.offer || next.rematch!==snapshot.rematch) await load(next);
         else if (recovered) draw();
       } catch(error) {
         if (!active || generation!==currentGeneration || state!==snapshot || busy) return;
@@ -147,7 +148,7 @@ export function navalScreen({root,api,onMenu,onUpdate,onSound}) {
     }
   }
   function submit(data) { return run(()=>api('/'+state.id+'/move',{...data,version:state.version}),true); }
-  function stop() { active=false;busy=false;animating=false;reconnecting=false;pendingVersion=undefined;networkMessage='';generation++;clearTimeout(timer); }
+  function stop() { if(active)clearRematchInvitation();active=false;busy=false;animating=false;reconnecting=false;pendingVersion=undefined;networkMessage='';generation++;clearTimeout(timer); }
   async function leave() {
     if (busy||animating) return;
     if (state.training==='local' && !state.result && !state.handoff) {
@@ -317,6 +318,7 @@ export function navalScreen({root,api,onMenu,onUpdate,onSound}) {
   function draw() {
     if (!state || !active) return;
     root.replaceChildren();
+    root.classList.toggle('naval-match',state.phase==='battle'&&!state.handoff&&!state.result);
     if(networkMessage){
       const status=node('p',networkMessage,'naval-attack-report');
       status.setAttribute('role','status');
@@ -330,12 +332,14 @@ export function navalScreen({root,api,onMenu,onUpdate,onSound}) {
       root.append(panel);return;
     }
     const setup=state.phase==='setup'&&!state.placed;
+    const compact=root.classList.contains('naval-match');
+    const strip=node('div',null,'naval-match-strip');
     const yours=state.training==='local'?(state.side==='w'?'Первый игрок':'Второй игрок'):'Вы';
     const opponent=state.training==='local'?(state.side==='w'?'Второй игрок':'Первый игрок'):state.training?'Компьютер':state.opponent||'Соперник';
     const status=state.result ? state.result==='cancelled'?'Партия отозвана':state.training==='local'?(state.result==='w'?'Первый':'Второй')+' игрок победил':state.result===state.side?'Вы победили!':'Вы проиграли'
       : setup?'Расстановка флота':state.phase==='setup'?'Ждём расстановку соперника':state.turn===state.side?'Ваш ход':'Ход соперника';
     const heading=node('div',null,'naval-heading');
-    heading.append(node('strong',status),node('span',state.mode==='arsenal'?'Арсенал':'Классика'));
+    heading.append(node('strong',status),node('span',compact&&state.score?'Счёт с другом · '+state.score.wins+' : '+state.score.losses:state.mode==='arsenal'?'Арсенал':'Классика'));
     root.append(heading);
     root.append(node('p','Попадание даёт дополнительный выстрел','naval-help'));
     if (!setup) {
@@ -370,7 +374,7 @@ export function navalScreen({root,api,onMenu,onUpdate,onSound}) {
           peg.classList.toggle('miss',state.incoming.includes(cell)&&!(state.fleet??[]).flat().includes(cell));
           map.append(peg);
         }
-        toggle.prepend(map);overview.append(toggle);root.append(overview);
+        toggle.prepend(map);overview.append(toggle);(compact?strip:root).append(overview);
       }
     }
     const report=attackMessage(state);
@@ -395,8 +399,9 @@ export function navalScreen({root,api,onMenu,onUpdate,onSound}) {
         events.append(row);
       }
       journal.append(toggle,events.childElementCount ? events : node('p','Выстрелов пока не было','naval-help'));
-      root.append(journal);
+      (compact?strip:root).append(journal);
     }
+    if(compact)root.append(strip);
     if (message) root.append(node('p',message,'naval-message'));
     const controls=node('div',null,'naval-controls');
     if (setup) {
@@ -418,7 +423,7 @@ export function navalScreen({root,api,onMenu,onUpdate,onSound}) {
       root.append(controls,node('p',placementTool==='bombs'?'Коснитесь пустой клетки. Повторное нажатие убирает бомбу. Можно играть без бомб.':fleet.length<10?'Разместите корабль · '+sizes[fleet.length]+' палуб. Готово '+fleet.length+'/10':state.mode==='arsenal'?'Коснитесь пустой клетки для мины':'Флот готов','naval-help'));
     } else {
       controls.append(button(own?'Поле противника':'Мой флот',()=>{own=!own;origin=null;draw();}));
-      root.append(controls);
+      if(!compact||own)root.append(controls);
       if (state.mode==='arsenal' && !own && state.phase==='battle') {
         const tools=node('div',null,'naval-tools');
         for(const [kind,name] of Object.entries(toolNames)) {
@@ -513,11 +518,20 @@ export function navalScreen({root,api,onMenu,onUpdate,onSound}) {
     root.append(actions);
     if(state.scans.length&&!own)root.append(node('p',state.scans.map(scan=>coordinate(scan.cell)+' · '+scan.count+' целых палуб, ход '+scan.version).join(' / '),'naval-help'));
     if(!state.ready)root.append(button('Пригласить друга',copyInvite,'brass'));
-    if(state.score)root.append(node('p','Счёт с другом · '+state.score.wins+' : '+state.score.losses,'naval-help'));
+    if(state.score&&!compact)root.append(node('p','Счёт с другом · '+state.score.wins+' : '+state.score.losses,'naval-help'));
     if(state.result) {
-      const result=node('div',null,'naval-result');result.hidden=animating;result.setAttribute('role','status');
-      result.append(node('h2',status),button('Реванш',()=>run(async()=>{const {rematch}=await api('/'+state.id+'/rematch',{});return api('/'+rematch);}), 'brass'),button('В главное меню',leave));
-      root.append(result);
+      const result=node('div',null,'naval-result game-result-card');
+      result.hidden=animating;
+      result.setAttribute('role','status');
+      const won=state.training==='local'||state.result===state.side;
+      result.dataset.outcome=state.result==='cancelled'?'draw':won?'win':'loss';
+      const art=node('img',null,'game-result-art');
+      art.alt='';
+      art.src='/results/battleship-'+(result.dataset.outcome==='win'?'win':'loss')+'.webp';
+      const rematch=button(state.rematch?'Открыть реванш':state.offer==='sent'?'Ждём ответа':'Реванш',()=>run(()=>respondToRematch('offer')),'brass');
+      rematch.disabled ||= state.offer==='sent'&&!state.rematch;
+      result.append(node('h2',status),art,rematch,button('В главное меню',leave));
+      root.prepend(result);
     } else {
       const footer=node('div',null,'naval-footer');
       footer.append(button('В главное меню',leave),button(state.phase==='setup'||state.training==='local'?'Отозвать':'Сдаться',()=>{
@@ -526,6 +540,20 @@ export function navalScreen({root,api,onMenu,onUpdate,onSound}) {
         });
       }));root.append(footer);
     }
+    if(!animating)syncRematchInvitation(state,'Морской бой',intent=>run(()=>respondToRematch(intent)));
+    if(compact){
+      const top=node('div',null,'naval-match-top');
+      const space=node('div',null,'naval-match-space');
+      const bottom=node('div',null,'naval-match-bottom');
+      while(root.firstChild!==board)top.append(root.firstChild);
+      space.append(board);
+      while(root.firstChild)bottom.append(root.firstChild);
+      root.append(top,space,bottom);
+    }
+  }
+  async function respondToRematch(intent) {
+    const next=state.rematch?state:await api('/'+state.id+'/rematch',{intent});
+    return next.rematch ? api('/'+next.rematch) : next;
   }
   async function load(next) {
     if (!next) return;
@@ -564,6 +592,9 @@ export function navalScreen({root,api,onMenu,onUpdate,onSound}) {
     const last=next.lastAction;
     const animate=previous?.id===next.id&&next.version>previous.version&&last&&last.version===next.version;
     draw();
+    const renderGeneration=generation;
+    if (!animate && onStart) await onStart(next);
+    if (!active || generation!==renderGeneration || state!==next) return;
     if(animate&&!next.handoff){
       const currentGeneration=generation;
       animating=true;draw();

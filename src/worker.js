@@ -1,3 +1,5 @@
+import {offerStatus,rematchIntent} from './rematch.js';
+import { wordDuelAPI, newWordDuelHistory } from './word-duel.js';
 import {battleshipAPI} from './battleship-api.js';
 import { timingSafeEqual } from 'node:crypto';
 import { challenge, readChallenge, computerMove } from './modes.js';
@@ -22,7 +24,7 @@ async function webhook(request, env, origin) {
   }
   const {message, inline_query: query} = await body(request);
   if (query) {
-    const games = [['draughts','Русские шашки','huff'],['chess','Шахматы','huff'],['tictactoe','Крестики-нолики','huff'],['big-tictactoe','Большие крестики-нолики','huff'],['battleship','Морской бой','classic']];
+    const games = [['draughts','Русские шашки','huff'],['chess','Шахматы','huff'],['tictactoe','Крестики-нолики','huff'],['big-tictactoe','Большие крестики-нолики','huff'],['battleship','Морской бой','classic'],['word-duel','Буквенная дуэль','huff']];
     const search = query.query.trim().toLowerCase();
     const results = games.filter(([id,title]) => id.includes(search) || title.toLowerCase().includes(search))
       .map(([id,title,rules]) => ({
@@ -62,14 +64,16 @@ async function room(request, env, path, ctx) {
   if (post && path === '/api/rooms/challenge') {
     const invite = readChallenge(env.BOT_TOKEN,input.payload);
     if (!invite) fail(404,'Вызов не найден');
-    await db.prepare("INSERT OR IGNORE INTO rooms (id,game,white,rules,updated_at) VALUES (?,?,?,?,?)")
-      .bind(invite.id,invite.game,invite.owner,invite.rules,Date.now()).run();
+    await db.prepare("INSERT OR IGNORE INTO rooms (id,game,white,rules,history,updated_at) VALUES (?,?,?,?,?,?)")
+      .bind(invite.id,invite.game,invite.owner,invite.rules,invite.game === 'word-duel' ? newWordDuelHistory() : '[]',Date.now()).run();
     path = '/api/rooms/'+invite.id+'/join';
   }
   const naval = new RegExp('^/api/rooms/([a-f0-9]{24})(?:/(join|move|computer|close|handoff|suspend|rematch|review|undo|draw))?$').exec(path);
+  if (post && path === '/api/rooms' && input.game === 'word-duel') return wordDuelAPI(request,env,user,input);
   if (post && path === '/api/rooms' && input.game === 'battleship') return battleshipAPI(request,env,user,input);
   if (naval) {
     const kind = await db.prepare('SELECT game FROM rooms WHERE id=?').bind(naval[1]).first();
+    if(kind?.game === 'word-duel') return wordDuelAPI(request,env,user,input,naval[1],naval[2]);
     if(kind?.game === 'battleship') return battleshipAPI(request,env,user,input,naval[1],naval[2]);
   }
   const match = /^\/api\/rooms\/([a-f0-9]{24})(?:\/(join|move|rematch|review|close|draw|computer|undo))?$/.exec(path);
@@ -105,7 +109,7 @@ async function room(request, env, path, ctx) {
       "FROM rooms WHERE (white = ?1 OR black = ?1) AND result IS NULL ORDER BY rowid DESC"
     ).bind(user).all();
     return Response.json({rooms:results.map(({id,game,ready,started,training,isWhite,turn,legacy,navalVersion}) => ({
-      id,game,ready,started:game==='battleship'?navalVersion>1:started,training,version:navalVersion,yourTurn:training !== 'local' && (turn ?? (game === 'battleship' ? null : position(game,JSON.parse(legacy)).turn)) === (isWhite ? 'w' : 'b')
+      id,game,ready,started:game==='battleship'?navalVersion>1:started,training,version:navalVersion,yourTurn:game !== 'word-duel' && training !== 'local' && (turn ?? (game === 'battleship' ? null : position(game,JSON.parse(legacy)).turn)) === (isWhite ? 'w' : 'b')
     })).sort((a,b) => Number(b.ready && b.yourTurn)-Number(a.ready && a.yourTurn))},{headers:{'Cache-Control':'no-store'}});
   }
   if (path === '/api/rooms/opponents') {
@@ -124,7 +128,7 @@ async function room(request, env, path, ctx) {
     }
     if (post) {
       const {opponent,game = 'all'} = input;
-      if (!Number.isSafeInteger(opponent) || opponent <= 0 || !['all','chess','draughts','tictactoe','connectfour','big-tictactoe','battleship'].includes(game)) fail(400,'Выберите соперника');
+      if (!Number.isSafeInteger(opponent) || opponent <= 0 || !['all','chess','draughts','tictactoe','connectfour','big-tictactoe','battleship','word-duel'].includes(game)) fail(400,'Выберите соперника');
       const {results:groups} = await db.prepare(pairs+"SELECT game,"+score+"FROM meetings WHERE opponent = ?2 GROUP BY game")
         .bind(user,opponent).all();
       if (!groups.length) fail(404,'Нет завершённых встреч с этим соперником');
@@ -160,7 +164,7 @@ async function room(request, env, path, ctx) {
       .bind(id,input.game,user,clock,clocks[clock],clocks[clock],rules,training,training ? 0 : null,Date.now()).run();
   } else if (post && action === 'join') {
     await db.prepare("UPDATE rooms SET black = ?, started_ms = CASE WHEN clock != 'none' THEN ? END WHERE id = ? AND white != ? AND black IS NULL AND result IS NULL")
-      .bind(user,Date.now(),id,user).run();
+      .bind(user,Date.now()+3000,id,user).run();
   } else if (!(match && ((post && ['move','rematch','review','close','draw','computer','undo'].includes(action)) || (request.method === 'GET' && !action)))) {
     fail(404,'Запрос не найден');
   }
@@ -241,18 +245,18 @@ async function room(request, env, path, ctx) {
   }
   if (action === 'rematch') {
     if (!state.result || !ready || row.training) fail(403,'Реванш доступен после партии');
-    await db.prepare('UPDATE rooms SET offer = ? WHERE id = ? AND offer IS NULL').bind(user,id).run();
-    row = await db.prepare('SELECT * FROM rooms WHERE id = ?').bind(id).first();
-    if (row.offer !== user) {
-      await db.prepare('INSERT OR IGNORE INTO rooms (id,game,white,black,previous,clock,white_ms,black_ms,started_ms,rules,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)')
-        .bind(roomId(),row.game,row.black,row.white,id,row.clock,clocks[row.clock],clocks[row.clock],row.clock === 'none' ? null : now,row.rules,now).run();
+    if (await rematchIntent(db,row,user,input.intent ?? 'offer')) {
+      await db.prepare('INSERT OR IGNORE INTO rooms (id,game,white,black,previous,clock,white_ms,black_ms,started_ms,rules,updated_at) SELECT ?,?,?,?,?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM rooms WHERE id=? AND offer=?)')
+        .bind(roomId(),row.game,row.black,row.white,id,row.clock,clocks[row.clock],clocks[row.clock],row.clock === 'none' ? null : now+3000,row.rules,now,id,row.offer).run();
     }
+    row = await db.prepare('SELECT * FROM rooms WHERE id = ?').bind(id).first();
   }
   if (action === 'move' || action === 'computer') {
     const bot = action === 'computer';
     if (input.version !== history.length) fail(409,'Позиция уже изменилась');
     const actor = bot ? 'b' : row.training === 'local' ? state.turn : side;
     if (bot && !['easy','normal'].includes(row.training)) fail(403,'Это не тренировка');
+    if (row.started_ms !== null && now < row.started_ms) fail(409,'Дождитесь начала отсчёта времени');
     if (!ready || state.turn !== actor || state.result) fail(403,'Ход сейчас недоступен');
     const move = bot ? computerMove(state,row.training,row.game,row.rules) : state.moves.find(m => m.from === input.from && m.to === input.to && m.promotion === input.promotion);
     if (!move) fail(400,'Недопустимый ход');
@@ -300,7 +304,7 @@ async function room(request, env, path, ctx) {
     : null;
   return Response.json({...state,id,game:row.game,side:row.training === 'local' ? state.turn : side,ready,score,opponent,training:row.training,rules:row.rules,reason,
     drawOffer:row.draw_offer === user ? 'sent' : row.draw_offer !== null ? 'received' : null,rematch:rematch?.id ?? null,
-    offer:row.offer === user ? 'sent' : row.offer !== null ? 'received' : null,
+    offer:offerStatus(row,user),
     clock:{mode:row.clock,w:row.white_ms,b:row.black_ms,started:row.started_ms,now:Date.now()},lastMove:history.at(-1) ?? null,version:history.length,
     moves:ready && !state.result && (state.turn === side || row.training === 'local') ? state.moves : [],
     invite:'https://t.me/'+env.BOT_USERNAME+'?startapp='+id},{headers:{'Cache-Control':'no-store'}});
